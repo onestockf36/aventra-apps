@@ -12,7 +12,7 @@ int fake_nreq;
 uint32_t fake_reg_ids[16];
 int fake_reg_n;
 uint32_t fake_reg_session;
-uint32_t fake_notify[8];
+uint32_t fake_notify[16];
 int fake_nnotify;
 char fake_role[64];
 int fake_major, fake_minor;
@@ -151,7 +151,7 @@ int DSIClientSendRegister(void *app, const uint32_t *ids, int n, uint32_t sessio
 int DSIClientSetNotification(void *app, uint32_t attr)
 {
     (void)app;
-    if (fake_nnotify < 8) fake_notify[fake_nnotify++] = attr;
+    if (fake_nnotify < 16) fake_notify[fake_nnotify++] = attr;
     return fake_notify_rc;
 }
 

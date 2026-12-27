@@ -17,7 +17,7 @@ extern int fake_nreq;
 extern uint32_t fake_reg_ids[16];
 extern int fake_reg_n;
 extern uint32_t fake_reg_session;
-extern uint32_t fake_notify[8];
+extern uint32_t fake_notify[16];
 extern int fake_nnotify;
 extern char fake_role[64];
 extern int fake_major, fake_minor;

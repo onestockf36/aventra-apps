@@ -2,7 +2,7 @@
 # Builds the installer download for Windows and macOS. Runs on Linux or macOS and needs Go and Python 3 with Pillow.
 # usage: build.sh OUTPUT_DIRECTORY
 set -eu
-version=0.2.1
+version=0.2.2
 mkdir -p "$1"
 out="$(cd "$1" && pwd)"
 cd "$(dirname "$0")"

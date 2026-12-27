@@ -5,8 +5,9 @@ Your car's backup camera, one tap away on iDrive 6.
 Hindsight adds a page under **My Vehicle** that asks the car to show its own reversing camera without selecting
 reverse. It is for NBT Evo iDrive 6 cars with a factory camera and a camera icon on the parking sensor screen.
 
-**Hindsight has not been tested on a car yet.** Whether the car accepts the repeated request away from the parking
-screen is unknown. Try it parked first.
+**Hindsight has not opened a camera on a real car yet.** Version 0.2.1 installed and ran on one, but a bug kept it from
+connecting to the car network. Version 0.2.2 fixes that. Whether the car accepts the repeated request away from the
+parking screen is still unknown. Try it parked first.
 
 [Download the installer for Windows or macOS](https://github.com/onestockf36/aventra-apps/releases)
 
@@ -34,8 +35,10 @@ Hindsight does not change the car's speed limits for the camera. Do not rely on 
 | Message | Meaning |
 | --- | --- |
 | Camera request saved. Try Open camera. | Setup recorded what the camera icon sends. |
+| Could not connect to the car network. | With no number after it, this is version 0.2.1 or older, which cannot connect. Install the latest version and restart iDrive. |
+| Could not connect to the car network (1), (2) or (3). | 1: iDrive's network service did not answer. 2: it answered but did not accept Hindsight. 3: it closed the connection. Restart iDrive and try again. |
 | No camera request seen. Log saved. | iDrive's messages were visible, but none was a known camera request. Run Setup again and open the camera while it listens. |
-| Setup heard nothing. Log saved. | This iDrive does not show Hindsight its messages, so this method cannot work as it is. |
+| Setup heard nothing. Log saved. | Hindsight connected, but iDrive passed on no messages at all. |
 | Lost the car network. Run Setup again. | The connection dropped during Setup, so nothing was saved. |
 | Camera request sent. | The request was sent and the car reported no error. The camera may still not appear. |
 | The car refused the camera request. | The car answered with an error. |

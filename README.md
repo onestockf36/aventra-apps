@@ -4,7 +4,7 @@ Apps for BMW iDrive 6 (NBT Evo), installed from a Windows or macOS computer.
 
 | App | What it does | Status |
 | --- | --- | --- |
-| [Hindsight](docs/hindsight.md) | Opens the car's own backup camera without selecting reverse | Not tested on a car yet |
+| [Hindsight](docs/hindsight.md) | Opens the car's own backup camera without selecting reverse | Early: camera not confirmed on a car yet |
 
 [Download](https://github.com/onestockf36/aventra-apps/releases) and follow the
 [installation steps](docs/hindsight.md#install-and-remove).

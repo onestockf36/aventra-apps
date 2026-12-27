@@ -11,7 +11,7 @@
 
 static uint8_t rd[256], wr[512];
 static size_t rd_n, rd_at, wr_n;
-static int stopped;
+static int stopped, known_service, subscribed;
 
 static void *callback(void *app, unsigned offset) { void *f; memcpy(&f, (char *)app + offset, sizeof f); return f; }
 static void set_error(void *stream) { const int one = 1; memcpy((char *)stream + DSI_STREAM_ERROR, &one, sizeof one); }
@@ -40,7 +40,8 @@ static void command(void *app, uint8_t fb, uint16_t fkt, const char *data, size_
 void DSIInit(void) {}
 int DSIClientInit(void *app, const char *ifname, const char *role, int major, int minor)
 {
-    (void)ifname; (void)role; (void)major; (void)minor;
+    (void)major; (void)minor;
+    known_service = !strcmp(ifname, "DSYSMOSTServer") && !strcmp(role, "MOSTSubSystem");
     memset(app, 0, DSI_APP_BYTES);
     return 0;
 }
@@ -48,15 +49,19 @@ int DSIClientRun(void *app)
 {
     void *f = callback(app, DSI_APP_ON_CONNECTED);
     if (!f) return -1;
+    if (!known_service) goto wait;
     ((void (*)(void *))f)(app);
     add(0x50001, 4); add(0x0101, 2);
     deliver(app, 0x80000000u);
     add(1, 4); add(0x0123, 2); add(0xC003, 2);
     deliver(app, 0xC0000001u);
     wait_ms(300);
-    command(app, 0xC0, 0xC05, "\x01\x01", 2);
-    command(app, 0xC0, 0xC61, "\x01", 1);
-    command(app, 0xC0, 0xC05, "\x01\x05", 2);
+    if (subscribed) {
+        command(app, 0xC0, 0xC05, "\x01\x01", 2);
+        command(app, 0xC0, 0xC61, "\x01", 1);
+        command(app, 0xC0, 0xC05, "\x01\x05", 2);
+    }
+wait:
     while (!__atomic_load_n(&stopped, __ATOMIC_ACQUIRE)) wait_ms(5);
     return 0;
 }
@@ -67,7 +72,7 @@ int DSIClientSendRegister(void *app, const uint32_t *ids, int n, uint32_t sessio
     (void)app; (void)ids; (void)n; (void)session;
     return 0;
 }
-int DSIClientSetNotification(void *app, uint32_t attribute) { (void)app; (void)attribute; return 0; }
+int DSIClientSetNotification(void *app, uint32_t attribute) { (void)app; subscribed |= attribute == 0x80000001u; return 0; }
 int DSIClientSendRequest(void *app, uint32_t id, uint32_t session, void *stream)
 {
     const char *path = getenv("HINDSIGHT_TRACE");

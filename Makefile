@@ -29,7 +29,7 @@ clean:
 
 build/test-hindsight: $(WORKER_SOURCE) native/tests/test_hindsight.c native/tests/fake_dsi.c $(HEADERS)
 	mkdir -p build
-	$(CC) -O2 -std=c99 -Wall -Wextra -Werror -pthread -DMOST_HOST -DHINDSIGHT_TEST -Inative/src -Inative/tests $(filter %.c,$^) -o $@
+	$(CC) -O2 -std=c99 -Wall -Wextra -Werror -pthread -DMOST_HOST -DHINDSIGHT_TEST -DCONNECT_MS=1000 -Inative/src -Inative/tests $(filter %.c,$^) -o $@
 
 $(WORKER): $(WORKER_SOURCE) $(HEADERS) $(wildcard native/qnx/*.* native/qnx/include/*.h)
 	mkdir -p build

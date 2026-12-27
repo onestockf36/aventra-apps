@@ -11,6 +11,8 @@
 #include "dsi_abi.h"
 #include "dsi_client.h"
 
+/* The service to connect to, not this client's name. With any other value the server never answers. */
+#define SERVICE "MOSTSubSystem"
 #define MAX_PAIRS_KEPT 512
 #define MAX_PAIRS_SEEN 4096
 #define MAX_CONNECT_KEPT 16
@@ -219,7 +221,10 @@ static void on_connected(void *app)
 {
     static const uint32_t ids[12] = { 0x80000000u, 0x80000001u, 0x80000002u, 0x80000003u, 0x80000004u,
         0x80000005u, 0x80000006u, 0x80000007u, 0xC0000000u, 0xC0000001u, 0xC0000002u, 0xC0000004u };
-    static const uint32_t attrs[4] = { 0xC0000002u, 0xC0000004u, 0xC0000001u, 0xC0000000u };
+    /* From 0xC0000003 on: without these the server delivers only what is addressed to this client, so
+       requests from iDrive itself would never arrive. */
+    static const uint32_t attrs[12] = { 0xC0000002u, 0xC0000004u, 0xC0000001u, 0xC0000000u, 0xC0000003u, 0x80000001u,
+        0x80000002u, 0x80000003u, 0x80000004u, 0x80000005u, 0x80000006u, 0x80000007u };
     uint32_t stream[DSI_STREAM_BYTES / 4] __attribute__((aligned(8)));
     const char *name = g_name;
     uint32_t session = most_dsi.CreateId();
@@ -233,7 +238,7 @@ static void on_connected(void *app)
     most_dsi.Open(stream);
     most_dsi.WriteString2(stream, &name);
     finish(stream, 0x0F, session);
-    for (i = 0; i < 4; i++) {
+    for (i = 0; i < 12; i++) {
         r = most_dsi.ClientSetNotification(g_app, attrs[i]);
         if (r < 0)
             most_log(MOST_LOG_W, "dsi", "most_dsi.ClientSetNotification(0x%08x) failed: %d", (unsigned)attrs[i], r);
@@ -422,7 +427,7 @@ static void on_response(void *app, void *stream, const void *event)
 
 /* Lifecycle. */
 
-int dsi_client_run(const char *role, const dsi_handlers_t *h, void *u)
+int dsi_client_run(const dsi_handlers_t *h, void *u)
 {
     int rc;
     pthread_mutex_lock(&g_mu);
@@ -432,9 +437,9 @@ int dsi_client_run(const char *role, const dsi_handlers_t *h, void *u)
     pthread_mutex_unlock(&g_mu);
 
     most_dsi.Init();
-    rc = most_dsi.ClientInit(g_app, "DSYSMOSTServer", role, 4, 5);
+    rc = most_dsi.ClientInit(g_app, "DSYSMOSTServer", SERVICE, 4, 5);
     if (rc != 0) {
-        most_log(MOST_LOG_E, "dsi", "DSIClientInit(%s) failed: %d", role, rc);
+        most_log(MOST_LOG_E, "dsi", "DSIClientInit failed: %d", rc);
         return -1;
     }
     SET_CB(g_app, DSI_APP_ON_CONNECTED, on_connected);
@@ -447,7 +452,7 @@ int dsi_client_run(const char *role, const dsi_handlers_t *h, void *u)
 
     rc = most_dsi.ClientRun(g_app);
     if (rc != 0)
-        most_log(MOST_LOG_E, "dsi", "DSIClientRun(%s) returned %d", role, rc);
+        most_log(MOST_LOG_E, "dsi", "DSIClientRun returned %d", rc);
 
     pthread_mutex_lock(&g_mu);
     g_running = 0;

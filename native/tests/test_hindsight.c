@@ -12,7 +12,8 @@
 
 const char *hindsight_run(int setup, unsigned seconds, const char *directory);
 
-static int failed, bind_ok = 1, refuse, parking_device = 0x0123;
+enum { ANSWERS, SILENT, NOT_REGISTERED, ENDS };
+static int failed, bind_ok = 1, refuse, parking_device = 0x0123, server = ANSWERS;
 static void (*script)(void);
 static char dir[] = "/tmp/hindsight-test-XXXXXX";
 
@@ -40,6 +41,14 @@ static void message(uint32_t flags, uint8_t fb, uint8_t inst, uint16_t fkt, uint
     fake_dsi_deliver(0, 0x80000001u, b, n + len);
 }
 
+/* The server passes on messages between other clients and modules only after a subscription. */
+static void overheard(uint32_t flags, uint8_t fb, uint8_t inst, uint16_t fkt, uint8_t op, const void *p, size_t len)
+{
+    int i;
+    for (i = 0; i < fake_nnotify; ++i)
+        if (fake_notify[i] == 0x80000001u) { message(flags, fb, inst, fkt, op, p, len); return; }
+}
+
 static void pause_ms(long ms)
 {
     const struct timespec t = { 0, ms * 1000000L };
@@ -52,18 +61,23 @@ static void car(void *app)
     size_t n;
     int answered = 0;
     (void)app;
+    if (server == ENDS) return;
+    if (server == SILENT || strcmp(fake_role, "MOSTSubSystem")) goto wait;   /* no other service answers here */
     fake_dsi_connect();
+    if (server == NOT_REGISTERED) goto wait;
     n = put(b, put(b, 0, 0x50001, 4), 0x0101, 2);
     fake_dsi_deliver(0, 0x80000000u, b, n);
-    {
-        n = put(b, 0, 3, 4);
-        n = put(b, put(b, n, 0x0222, 2), 0x06F0, 2);
-        n = put(b, put(b, n, (uint32_t)parking_device, 2), 0xC003, 2);
-        n = put(b, put(b, n, 0x0444, 2), 0xE202, 2);
-        fake_dsi_deliver(0, 0xC0000001u, b, n);
-    }
-    pause_ms(200);   /* let the worker start recording */
+    /* The registry arrives in pieces, after the client is up. */
+    pause_ms(100);
+    n = put(b, 0, 2, 4);
+    n = put(b, put(b, n, 0x0222, 2), 0x06F0, 2);
+    n = put(b, put(b, n, (uint32_t)parking_device, 2), 0xC003, 2);
+    fake_dsi_deliver(0, 0xC0000001u, b, n);
+    pause_ms(100);
+    n = put(b, put(b, put(b, 0, 1, 4), 0x0444, 2), 0xE202, 2);
+    fake_dsi_deliver(0, 0xC0000001u, b, n);
     if (script) script();
+wait:
     while (!__atomic_load_n(&fake_stop_calls, __ATOMIC_ACQUIRE)) {
         if (refuse && !answered && fake_dsi_req_count(0x02)) {
             message(0, 0xC0, 3, 0xC05, 0xF, "\x06", 1);
@@ -117,35 +131,42 @@ static void unlink_request(void)
 /* What a driver's Setup looks like: the parking screen, then the camera icon, among unrelated traffic. */
 static void driver_opens_camera(void)
 {
-    message(0, 0x05, 0, 0x621, 0xC, "\x00\x10", 2);
-    message(0, 0xC0, 3, 0xC05, 2, "\x01\x01", 2);      /* sensors only */
-    message(0, 0xC0, 3, 0xC05, 2, "\x01\x05", 2);      /* camera */
-    message(0, 0xC0, 3, 0xC05, 0xC, "\x01\x05", 2);    /* the module's status is not a request */
-    message(0, 0xC0, 3, 0xC05, 1, "", 0);              /* Get */
-    message(0, 0xC0, 3, 0xC61, 0, "\x01", 1);          /* self-parking activation */
-    message(0, 0xC0, 3, 0xD19, 0, "\xAB\xCD\xEF", 3);  /* wireless charging key */
-    message(5, 0xC0, 3, 0xC05, 2, "\x09\x09", 2);      /* transmission status record */
-    message(0, 0xE2, 2, 0x674, 0, "\x02", 1);
-    message(0, 0xE2, 0, 0x6A0, 0, "\x03", 1);          /* night vision, where 6A0 is not a camera view */
-    message(0, 0xC0, 8, 0xC23, 0, "\x04", 1);          /* Active Sound */
+    overheard(0, 0x05, 0, 0x621, 0xC, "\x00\x10", 2);
+    overheard(0, 0xC0, 3, 0xC05, 2, "\x01\x01", 2);      /* sensors only */
+    overheard(0, 0xC0, 3, 0xC05, 2, "\x01\x05", 2);      /* camera */
+    overheard(0, 0xC0, 3, 0xC05, 0xC, "\x01\x05", 2);    /* the module's status is not a request */
+    overheard(0, 0xC0, 3, 0xC05, 1, "", 0);              /* Get */
+    overheard(0, 0xC0, 3, 0xC61, 0, "\x01", 1);          /* self-parking activation */
+    overheard(0, 0xC0, 3, 0xD19, 0, "\xAB\xCD\xEF", 3);  /* wireless charging key */
+    overheard(5, 0xC0, 3, 0xC05, 2, "\x09\x09", 2);      /* transmission status record */
+    overheard(0, 0xE2, 2, 0x674, 0, "\x02", 1);
+    overheard(0, 0xE2, 0, 0x6A0, 0, "\x03", 1);          /* night vision, where 6A0 is not a camera view */
+    overheard(0, 0xC0, 8, 0xC23, 0, "\x04", 1);          /* Active Sound */
 }
 
 /* The other known numbering. Side and top view differ only by instance. */
 static void other_firmware_opens_camera(void)
 {
-    message(0, 0xC0, 3, 0xC23, 0, "\x05", 1);
-    message(0, 0xE2, 2, 0x6A0, 0, "\x01", 1);
-    message(0, 0xE2, 0, 0x6A0, 0, "\x03", 1);
-    message(0, 0xE2, 6, 0xC18, 0, "\x02", 1);
-    message(0, 0xE2, 5, 0xC18, 0, "\x03", 1);
+    overheard(0, 0xC0, 3, 0xC23, 0, "\x05", 1);
+    overheard(0, 0xE2, 2, 0x6A0, 0, "\x01", 1);
+    overheard(0, 0xE2, 0, 0x6A0, 0, "\x03", 1);
+    overheard(0, 0xE2, 6, 0xC18, 0, "\x02", 1);
+    overheard(0, 0xE2, 5, 0xC18, 0, "\x03", 1);
+}
+
+static void sensors_then_camera(void)
+{
+    int i;
+    for (i = 0; i < 1200; ++i) overheard(0, 0xC0, 3, 0xC06, 0xC, i & 1 ? "\x01" : "\x02", 1);
+    overheard(0, 0xC0, 3, 0xC05, 2, "\x01\x05", 2);
 }
 
 static void stopped_by_idrive(void) { raise(SIGTERM); }
 
 static void parking_only_commands(void)
 {
-    message(0, 0xC0, 3, 0xC61, 0, "\x01", 1);
-    message(0, 0xC0, 3, 0xC34, 0, "\x01", 1);
+    overheard(0, 0xC0, 3, 0xC61, 0, "\x01", 1);
+    overheard(0, 0xC0, 3, 0xC34, 0, "\x01", 1);
 }
 
 static void test_setup_then_open(void)
@@ -215,6 +236,20 @@ static void test_other_firmware(void)
                                             "0123 e2 06 c18 0 02\n0123 e2 05 c18 0 03\nend\n"));
 }
 
+static void test_sensor_reports_leave_room(void)
+{
+    static char log[65536];
+    char path[128];
+    size_t n = 0;
+    FILE *f;
+    CHECK(!strcmp(run(1, sensors_then_camera), "Camera request saved. Try Open camera."));
+    snprintf(path, sizeof path, "%s/CamDeck.log", dir);
+    f = fopen(path, "r");
+    if (f) { n = fread(log, 1, sizeof log - 1, f); fclose(f); }
+    log[n] = 0;
+    CHECK(strstr(log, "c0.03.c05 op=2 flags=0 len=2 x1 0105"));
+}
+
 static void test_stop_signal_unregisters(void)
 {
     unlink_request();
@@ -242,6 +277,20 @@ static void test_rejected_files(void)
     }
 }
 
+/* The number tells a reader of the screen which step failed. */
+static void test_connection_failures(void)
+{
+    store("camdeck1\n0123 c0 03 c05 2 0105\nend\n");
+    server = SILENT;
+    CHECK(!strcmp(run(1, NULL), "Could not connect to the car network (1)."));
+    server = NOT_REGISTERED;
+    CHECK(!strcmp(run(0, NULL), "Could not connect to the car network (2)."));
+    CHECK(strstr(slurp("CamDeck-open.log"), "connected=1 registered=0"));
+    server = ENDS;
+    CHECK(!strcmp(run(1, NULL), "Could not connect to the car network (3)."));
+    server = ANSWERS;
+}
+
 int main(void)
 {
     char path[128];
@@ -256,8 +305,10 @@ int main(void)
     test_open_failures();
     test_setup_without_request();
     test_other_firmware();
+    test_sensor_reports_leave_room();
     test_stop_signal_unregisters();
     test_rejected_files();
+    test_connection_failures();
     unlink_request();
     snprintf(path, sizeof path, "%s/CamDeck.log", dir); unlink(path);
     snprintf(path, sizeof path, "%s/CamDeck-open.log", dir); unlink(path);

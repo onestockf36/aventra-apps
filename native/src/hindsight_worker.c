@@ -16,12 +16,14 @@
 #include "most/dsi_client.h"
 
 #define TICK_MS 50
+#ifndef CONNECT_MS
 #define CONNECT_MS 5000
+#endif
 #define SETTLE_MS 1500
 #define STOP_MS 1000
 #define SETUP_SECONDS 45
-#define EVENTS_MAX 256
-#define OTHERS_MAX 192
+#define EVENTS_MAX 512
+#define OTHERS_MAX 512
 #define PAIRS_MAX 512
 
 typedef struct {
@@ -36,7 +38,7 @@ typedef struct {
 typedef struct {
     uint16_t fkt;
     uint8_t fblock, inst, op;
-    unsigned count;
+    unsigned ms, count;
 } other_t;
 
 static volatile sig_atomic_t stopping;
@@ -52,7 +54,7 @@ static void on_stop(int sig)
 static pthread_mutex_t g_mu = PTHREAD_MUTEX_INITIALIZER;
 static struct {
     unsigned ms;
-    int have_client, disconnected, exited, recording, refused;
+    int connected, have_client, disconnected, exited, recording, refused;
     int n_pairs, n_events, n_others;
     unsigned messages;
     uint16_t pairs[2 * PAIRS_MAX];
@@ -60,6 +62,14 @@ static struct {
     other_t others[OTHERS_MAX];
     camera_requests_t captured, sent;
 } g;
+
+static void on_connected(void *u)
+{
+    (void)u;
+    pthread_mutex_lock(&g_mu);
+    g.connected = 1;
+    pthread_mutex_unlock(&g_mu);
+}
 
 static void on_disconnected(void *u)
 {
@@ -79,11 +89,16 @@ static void on_client(void *u, uint32_t client, uint16_t device)
 
 static void on_registry(void *u, const uint16_t *pairs, int n)
 {
+    int i, j;
     (void)u;
-    if (n > PAIRS_MAX) n = PAIRS_MAX;
     pthread_mutex_lock(&g_mu);
-    memcpy(g.pairs, pairs, (size_t)n * 2 * sizeof pairs[0]);
-    g.n_pairs = n;
+    for (i = 0; i < n; ++i) {
+        for (j = 0; j < g.n_pairs; ++j)
+            if (!memcmp(&g.pairs[2 * j], &pairs[2 * i], 2 * sizeof pairs[0])) break;
+        if (j < g.n_pairs) continue;
+        if (g.n_pairs == PAIRS_MAX) break;
+        memcpy(&g.pairs[2 * g.n_pairs++], &pairs[2 * i], 2 * sizeof pairs[0]);
+    }
     pthread_mutex_unlock(&g_mu);
 }
 
@@ -111,7 +126,8 @@ static void keep_event(const dsi_message_t *m)
         e.repeats = 0;
     }
     e.ms = g.ms;
-    if (g.n_events < EVENTS_MAX) g.events[g.n_events++] = e;
+    /* Parking sensor reports arrive all the time. Half of the space stays free for commands. */
+    if (g.n_events < (e.op <= 8 ? EVENTS_MAX : EVENTS_MAX / 2)) g.events[g.n_events++] = e;
 }
 
 static void keep_other(const dsi_message_t *m)
@@ -129,6 +145,7 @@ static void keep_other(const dsi_message_t *m)
     g.others[i].inst = m->inst;
     g.others[i].fkt = m->fkt;
     g.others[i].op = m->op;
+    g.others[i].ms = g.ms;
     g.others[i].count = 1;
     ++g.n_others;
 }
@@ -158,10 +175,11 @@ static void on_message(void *u, const dsi_message_t *m)
 static void *run_client(void *u)
 {
     static const dsi_handlers_t handlers = {
-        .disconnected = on_disconnected, .most_client = on_client, .registry = on_registry, .message = on_message
+        .connected = on_connected, .disconnected = on_disconnected, .most_client = on_client,
+        .registry = on_registry, .message = on_message
     };
     (void)u;
-    dsi_client_run("Hindsight", &handlers, NULL);
+    dsi_client_run(&handlers, NULL);
     pthread_mutex_lock(&g_mu);
     g.exited = 1;
     pthread_mutex_unlock(&g_mu);
@@ -177,16 +195,27 @@ static void tick(void)
     pthread_mutex_unlock(&g_mu);
 }
 
-enum { WAIT_READY, WAIT_EXIT, WAIT_TIME };
+/* The device for each request about to be sent. 0 while the registry lacks one. */
+static int find_devices(int *device)
+{
+    int i;
+    for (i = 0; i < g.sent.n; ++i)
+        if ((device[i] = camera_device(&g.sent.item[i], g.pairs, g.n_pairs)) < 0) return 0;
+    return 1;
+}
+
+enum { WAIT_CLIENT, WAIT_DEVICES, WAIT_EXIT, WAIT_TIME };
 
 /* 1 when the condition was met, 0 on timeout or a lost connection. */
 static int wait_for(int what, unsigned limit_ms)
 {
     unsigned waited;
     for (waited = 0;; waited += TICK_MS) {
+        int device[CAMERA_REQUESTS_MAX];
         int ready, lost;
         pthread_mutex_lock(&g_mu);
-        ready = what == WAIT_EXIT ? g.exited : what == WAIT_READY && g.have_client && g.n_pairs > 0;
+        ready = what == WAIT_EXIT ? g.exited : what == WAIT_CLIENT ? g.have_client :
+                what == WAIT_DEVICES && find_devices(device);
         lost = what != WAIT_EXIT && (stopping || g.disconnected || g.exited);
         pthread_mutex_unlock(&g_mu);
         if (ready) return 1;
@@ -233,8 +262,10 @@ static void write_log(const char *path, const char *mode)
     unsigned j;
     if (!f) return;
     pthread_mutex_lock(&g_mu);
-    snprintf(line, sizeof line, "Hindsight %s: messages=%u devices=%d requests=%d disconnected=%d\n",
-             mode, g.messages, g.n_pairs, g.captured.n + g.sent.n, g.disconnected);
+    snprintf(line, sizeof line,
+             "Hindsight %s: connected=%d registered=%d messages=%u devices=%d requests=%d disconnected=%d ended=%d\n",
+             mode, g.connected, g.have_client, g.messages, g.n_pairs, g.captured.n + g.sent.n, g.disconnected,
+             g.exited);
     fwrite(line, 1, strlen(line), f);
     for (i = 0; i < g.n_pairs; ++i) {
         const unsigned key = g.pairs[2 * i + 1], fblock = key >> 8;
@@ -256,8 +287,8 @@ static void write_log(const char *path, const char *mode)
     }
     for (i = 0; i < g.n_others; ++i) {
         const other_t *o = &g.others[i];
-        snprintf(line, sizeof line, "other %02x.%02x.%03x op=%x x%u\n", (unsigned)o->fblock, (unsigned)o->inst,
-                 (unsigned)o->fkt, (unsigned)o->op, o->count);
+        snprintf(line, sizeof line, "other %02x.%02x.%03x op=%x x%u first at %u ms\n", (unsigned)o->fblock,
+                 (unsigned)o->inst, (unsigned)o->fkt, (unsigned)o->op, o->count, o->ms);
         fwrite(line, 1, strlen(line), f);
     }
     pthread_mutex_unlock(&g_mu);
@@ -289,13 +320,15 @@ static const char *set_up(const char *path, unsigned seconds)
 static const char *open_camera(const camera_requests_t *wanted)
 {
     int device[CAMERA_REQUESTS_MAX];
-    int i, refused;
+    int i, found, refused;
     pthread_mutex_lock(&g_mu);
-    for (i = 0; i < wanted->n; ++i) device[i] = camera_device(&wanted->item[i], g.pairs, g.n_pairs);
     g.sent = *wanted;
     pthread_mutex_unlock(&g_mu);
-    for (i = 0; i < wanted->n; ++i)
-        if (device[i] < 0) return "Camera control is not available now.";
+    wait_for(WAIT_DEVICES, CONNECT_MS);
+    pthread_mutex_lock(&g_mu);
+    found = find_devices(device);
+    pthread_mutex_unlock(&g_mu);
+    if (!found) return "Camera control is not available now.";
     for (i = 0; i < wanted->n; ++i) {
         const camera_request_t *r = &wanted->item[i];
         if (dsi_send_to((uint16_t)device[i], r->fblock, r->inst, r->fkt, r->op, r->data, r->len) != 0)
@@ -306,6 +339,17 @@ static const char *open_camera(const camera_requests_t *wanted)
     refused = g.refused;
     pthread_mutex_unlock(&g_mu);
     return refused ? "The car refused the camera request." : "Camera request sent.";
+}
+
+static const char *connection_failure(void)
+{
+    int connected, ended;
+    pthread_mutex_lock(&g_mu);
+    connected = g.connected;
+    ended = g.disconnected || g.exited;
+    pthread_mutex_unlock(&g_mu);
+    return ended ? "Could not connect to the car network (3)." :
+           connected ? "Could not connect to the car network (2)." : "Could not connect to the car network (1).";
 }
 
 /* The returned text is what the driver sees. */
@@ -326,7 +370,7 @@ const char *hindsight_run(int setup, unsigned seconds, const char *directory)
     if (most_dsi_bind() != 0) return "No car network access on this iDrive.";
     dsi_client_set_name("Hindsight");
     if (pthread_create(&thread, NULL, run_client, NULL) != 0) return "Could not start.";
-    if (!wait_for(WAIT_READY, CONNECT_MS)) result = "Could not connect to the car network.";
+    if (!wait_for(WAIT_CLIENT, CONNECT_MS)) result = connection_failure();
     else result = setup ? set_up(request, seconds) : open_camera(&wanted);
     write_log(log, setup ? "setup" : "open");
     dsi_unregister_client();
