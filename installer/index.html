@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hindsight Installer</title>
+<style>
+:root{color-scheme:dark;font:15px/1.48 system-ui,-apple-system,sans-serif;color:#f3f7fa;background:#070b10;--dim:#9fb0bd;--line:#223140;--accent:#3fe0c5}
+*{box-sizing:border-box}body{margin:0}main{max-width:760px;margin:auto;padding:0 clamp(18px,4.5vw,40px) 34px}
+header{display:flex;align-items:center;gap:20px;border-bottom:1px solid var(--line);padding:27px 0 23px}header svg{width:72px;height:72px;flex:none}
+h1{font-size:clamp(30px,5vw,42px);letter-spacing:-.03em;line-height:1.08;margin:0 0 6px;font-weight:670}p{margin:5px 0 12px;color:var(--dim)}a{color:var(--accent);text-underline-offset:3px}
+label{display:grid;gap:5px;color:#c9d4dc;font-size:.91rem;font-weight:600}.operation{max-width:22rem;margin:22px 0 12px}
+input,select,button{background:#14202b;border:1px solid #33475a;border-radius:6px;color:inherit;font:inherit}input,select{padding:10px 11px;min-height:42px;width:100%}
+fieldset{border:1px solid var(--line);border-radius:8px;background:#0e161f;margin:19px 0 16px;padding:13px 16px 16px;min-width:0}legend{padding:0 6px;font-weight:620}
+.fields{display:grid;grid-template-columns:1fr 1fr;gap:14px}@media(max-width:600px){.fields{grid-template-columns:1fr}}
+.row{display:flex;align-items:center;gap:9px;flex-wrap:wrap}button{padding:10px 15px;font-weight:600;cursor:pointer}button:hover{border-color:#7f93a5}button:disabled{opacity:.48;cursor:default}
+.primary{background:var(--accent);border-color:var(--accent);color:#04211c}#quit{margin-left:auto}:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
+dialog{width:min(31rem,calc(100% - 32px));border-radius:12px;border:1px solid var(--line);padding:22px;background:#0e161f;color:inherit}dialog h2{margin:0 0 13px}dialog::backdrop{background:#000b}code{display:block;overflow-wrap:anywhere;margin-bottom:14px}
+#status{white-space:pre-wrap;overflow-wrap:anywhere;margin-top:16px;color:inherit}#status[data-error=true]{color:#ff8f85}[hidden]{display:none!important}
+</style>
+<main>
+<header>
+<svg viewBox="0 0 100 100" fill="none" stroke-width="6" stroke-linecap="round" aria-hidden="true"><circle cx="50" cy="50" r="45" stroke="#f3f7fa"/><path d="M41 31h18M41 31l-4 14.700M59 31l4 14.700" stroke="#3fe0c5"/><path d="M37 46h26M37 46l-4 13M63 46l4 13" stroke="#ffc05c"/><path d="M33 59.500h34M33 59.500l-4 11.500M67 59.500l4 11.500" stroke="#ff6b5e"/></svg>
+<div><h1>Hindsight installer</h1><p>Add the backup camera app to NBT Evo iDrive 6. Your other menus stay as they are.</p></div>
+</header>
+<form id="installer">
+<label class="operation">Operation<select id="operation"><option value="install">Install or update Hindsight</option><option value="remove">Remove Hindsight</option></select></label>
+<p id="note"></p>
+<fieldset>
+<legend>Connection</legend>
+<p>Park, wake iDrive and connect your adapter. Enable temporary SSH with the <a href="https://ssh.bavarian-aa.uk/" target="_blank" rel="noopener noreferrer">Bavarian SSH Client</a>. Leave the boxes below as they are unless iDrive is not found.</p>
+<div class="fields">
+<label>Adapter<select id="adapter"><option value="enet">ENET cable</option><option value="wifi">Wi-Fi adapter</option></select></label>
+<label>Head unit IP<input id="head" placeholder="Found automatically" inputmode="decimal" autocomplete="off"></label>
+<label>Diagnostic gateway IP<input id="gateway" placeholder="169.254.21.3" inputmode="decimal" autocomplete="off"></label>
+<label>Firmware<input id="version" placeholder="Automatic, or the full NBTevo code" autocomplete="off"></label>
+<label>Display resolution<select id="resolution"><option value="">Automatic</option><option value="800x480">800 × 480</option><option value="960x480">960 × 480</option><option value="1280x480">1280 × 480</option><option value="1440x540">1440 × 540</option><option value="1920x720">1920 × 720</option></select></label>
+</div>
+</fieldset>
+<div class="row"><button id="install" class="primary" type="submit"></button><button id="check" type="submit">Check compatibility</button><button id="quit" type="button">Quit</button></div>
+</form>
+<p id="status" role="status" aria-live="polite"></p>
+<dialog id="trust">
+<h2>Trust this head unit?</h2>
+<p id="peer"></p><code id="fingerprint"></code>
+<form method="dialog" class="row"><button value="cancel">Cancel</button><button class="primary" value="trust">Trust and continue</button></form>
+</dialog>
+</main>
+<script>
+const byID = id => document.getElementById(id);
+const form = byID('installer'), status = byID('status'), dialog = byID('trust');
+const check = byID('check'), install = byID('install'), quit = byID('quit'), operation = byID('operation');
+function updateOperation() {
+  const removing = operation.value === 'remove';
+  byID('note').textContent = removing ? 'Moves Hindsight to a backup folder on the head unit.' :
+    'Adds Hindsight under My Vehicle. It needs a factory camera with an icon on the parking sensor screen.';
+  install.textContent = removing ? 'Remove Hindsight' : 'Install Hindsight';
+  check.hidden = removing;
+}
+operation.addEventListener('change', updateOperation);
+updateOperation();
+let pending;
+function report(message, error = false) {
+  status.textContent = message;
+  status.dataset.error = error;
+}
+async function post(action, payload) {
+  const response = await fetch(action, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(payload)});
+  if (!response.ok) throw new Error('The local installer stopped responding.');
+  return response.json();
+}
+async function run(request) {
+  const controls = [check, install, quit, operation];
+  for (const control of controls) control.disabled = true;
+  report(!request.Head ? 'Finding iDrive on the adapter…' : request.Uninstall ? 'Moving Hindsight to backup…' :
+    request.CheckOnly ? 'Checking compatibility…' : 'Checking iDrive and installing Hindsight…');
+  try {
+    const result = await post('install', request);
+    if (result.State === 'trust') {
+      pending = {...request, Head: result.Head, Gateway: result.Gateway, Local: result.Local, Fingerprint: result.Fingerprint};
+      byID('peer').textContent = result.Head;
+      byID('fingerprint').textContent = result.Fingerprint;
+      report('');
+      dialog.showModal();
+    } else {
+      report(result.Message, !['installed', 'checked', 'uninstalled'].includes(result.State));
+    }
+  } catch (error) {
+    report(error.message, true);
+  } finally {
+    for (const control of controls) control.disabled = false;
+  }
+}
+form.addEventListener('submit', event => {
+  event.preventDefault();
+  const removing = operation.value === 'remove';
+  run({Head: byID('head').value.trim(), Gateway: byID('gateway').value, Version: byID('version').value,
+       DisplayResolution: byID('resolution').value, WiFi: byID('adapter').value === 'wifi',
+       Uninstall: removing, CheckOnly: !removing && event.submitter === check});
+});
+dialog.addEventListener('close', () => {
+  const request = pending;
+  pending = null;
+  if (dialog.returnValue === 'trust' && request) run(request);
+  dialog.returnValue = '';
+});
+quit.addEventListener('click', async () => {
+  try {
+    await post('quit', {});
+    form.hidden = true;
+    report('Installer closed. You can close this tab.');
+  } catch (error) {
+    report(error.message, true);
+  }
+});
+</script>
+</html>
